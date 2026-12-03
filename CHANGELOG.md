@@ -2,6 +2,11 @@
 
 All notable changes to TabHelm. The newest release is at the top; the panel's update banner links here.
 
+## [0.34.1] - 2026-12-03
+
+### Fixed
+- **A task sent from a new tab with Record video on failed with "Recording failed: Chrome does not allow extensions to control chrome://newtab/"** and no video was made, although the agent opened a normal page a moment later. Chrome does not let extensions capture its own pages or the Web Store. The recording now waits and starts as soon as the agent opens a normal page in that tab or works in another tab, or you open a page there yourself.
+
 ## [0.34.0] - 2026-11-19
 
 ### Added
