@@ -199,7 +199,15 @@ export async function startRecording(chatTabId, onFrame, tabId = null) {
   // that is active in its window — and never switches tabs. When the agent then
   // acts on another tab, recordTab() follows it.
   if (tabId == null) tabId = await visibleChatTab(chatTabId);
-  await assertControllable(tabId);
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab) throw new Error('The tab was closed.');
+  if (isRestricted(tab.url || tab.pendingUrl || '')) {
+    // The new-tab page, chrome:// pages and the Web Store cannot be captured.
+    // Wait instead of failing: recordTab() starts the video as soon as the agent
+    // opens a normal page here or acts on another tab.
+    recordings.set(chatTabId, { tabId, onFrame, pending: true, timer: null });
+    return;
+  }
   await attach(tabId);
   const rec = { tabId, onFrame, lastFrame: 0, timer: null };
   screencastListeners.set(tabId, (frame) => {
@@ -263,7 +271,7 @@ async function visibleChatTab(chatTabId) {
 // the recording moves there.
 async function recordTab(chatTabId, tabId) {
   const rec = recordings.get(chatTabId);
-  if (!rec || rec.tabId === tabId) return;
+  if (!rec || (rec.tabId === tabId && !rec.pending)) return;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab) return;
   if (!tab.active) await chrome.tabs.update(tabId, { active: true }).catch(() => {});
@@ -271,11 +279,19 @@ async function recordTab(chatTabId, tabId) {
   await startRecording(chatTabId, rec.onFrame, tabId).catch(() => {});
 }
 
+// A recording that waits on a chrome:// page also starts when the user opens a
+// normal page in that tab themselves.
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.status !== 'complete') return;
+  for (const [chatTabId, rec] of recordings) if (rec.pending && rec.tabId === tabId) recordTab(chatTabId, tabId);
+});
+
 export async function stopRecording(chatTabId) {
   const rec = recordings.get(chatTabId);
   if (!rec) return;
   recordings.delete(chatTabId);
   clearInterval(rec.timer);
+  if (rec.pending) return;
   screencastListeners.delete(rec.tabId);
   await cdp(rec.tabId, 'Page.stopScreencast').catch(() => {});
 }
@@ -312,11 +328,16 @@ function checked(res) {
   return res;
 }
 
+// Pages Chrome keeps extensions out of: its own pages and the Web Store.
+function isRestricted(url) {
+  return /^(chrome|chrome-extension|edge|brave|about|devtools|view-source):/.test(url) || url.startsWith('https://chromewebstore.google.com');
+}
+
 async function assertControllable(tabId) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab) throw new Error('The tab was closed.');
   const url = tab.url || tab.pendingUrl || '';
-  if (/^(chrome|chrome-extension|edge|brave|about|devtools|view-source):/.test(url) || url.startsWith('https://chromewebstore.google.com')) {
+  if (isRestricted(url)) {
     throw new Error(`Chrome does not allow extensions to control ${url}. Navigate to a normal web page first.`);
   }
   const dialog = dialogs.get(tabId);
@@ -666,6 +687,7 @@ async function runToolInner(chatTabId, tool, args, ui) {
       // Navigation needs no access to the page, so it also works from about:blank,
       // the new-tab page or chrome:// pages — the way out of them.
       result = await navigate(c, tabId, tool, args);
+      await recordTab(chatTabId, tabId); // a recording that waited on a chrome:// page starts now
     } else {
       const tab = await assertControllable(tabId);
       await recordTab(chatTabId, tabId); // while recording, the video shows wherever the agent works or looks

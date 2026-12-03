@@ -575,6 +575,22 @@ check('chat tab cannot be closed', !r.ok, r.text);
   check('recording yields frames on a still page (about 2 per second)', frames >= 4, `${frames} frames in 3.2 s`);
 }
 
+// --- Recording started on the new-tab page waits, and starts once the agent opens a normal page
+{
+  await sw.evaluate((id) => chrome.tabs.update(id, { url: 'chrome://newtab/' }), tabId);
+  await new Promise((x) => setTimeout(x, 800));
+  const err = await sw.evaluate((id) => { self.__frames = 0; return self.tabhelmDebug.startRecording(id, () => self.__frames++).then(() => '', (e) => e.message); }, tabId);
+  await new Promise((x) => setTimeout(x, 600));
+  const waiting = await sw.evaluate(() => self.__frames);
+  await tool('browser_navigate', { url });
+  await new Promise((x) => setTimeout(x, 1500));
+  const frames = await sw.evaluate(() => self.__frames);
+  await sw.evaluate((id) => self.tabhelmDebug.stopRecording(id), tabId);
+  check('recording started on chrome://newtab waits and starts after browser_navigate', !err && waiting === 0 && frames >= 1, `error "${err}", ${waiting} frames while waiting, ${frames} after`);
+  snap = await tool('browser_snapshot');
+  found = await tool('browser_find', { text: 'Hover me' });
+}
+
 // --- Recording follows the tab the agent acts on, also via tabId without switching
 {
   const other = await sw.evaluate(async (u, opener) => (await chrome.tabs.create({ url: `${u}page2`, active: false, openerTabId: opener })).id, url, tabId);
